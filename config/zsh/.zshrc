@@ -86,8 +86,12 @@ case ":$PATH:" in
   *) export PATH="$PNPM_HOME:$PATH" ;;
 esac
 
-# === OpenCode (the Linux installer puts it in ~/.opencode/bin) ===
-[ -d "$HOME/.opencode/bin" ] && export PATH="$HOME/.opencode/bin:$PATH"
+# === OpenCode v2 ===
+# Linux: the v2 install script puts it in ~/.opencode/bin. macOS gets it from the
+# Homebrew opencode-v2 formula, so a leftover v1 binary in ~/.opencode/bin must not shadow it.
+if [[ "$OSTYPE" != darwin* ]] && [ -d "$HOME/.opencode/bin" ]; then
+  export PATH="$HOME/.opencode/bin:$PATH"
+fi
 
 # Added by LM Studio CLI (lms)
 export PATH="$PATH:/Users/jeroen/.lmstudio/bin"

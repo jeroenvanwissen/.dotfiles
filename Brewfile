@@ -38,7 +38,7 @@ brew "lazydocker"
 brew "opentofu"
 
 # AI
-brew "anomalyco/tap/opencode"
+brew "anomalyco/tap/opencode-v2"
 brew "ollama"
 
 # Modern CLI replacements

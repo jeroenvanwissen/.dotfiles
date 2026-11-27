@@ -37,6 +37,12 @@ else
     brew update
 fi
 
+# OpenCode v2 conflicts with the v1 formula: both install an opencode binary
+if brew list anomalyco/tap/opencode &>/dev/null; then
+    echo "🔄 Uninstalling OpenCode v1 so the Brewfile can install v2..."
+    brew uninstall anomalyco/tap/opencode
+fi
+
 # Install Homebrew packages from Brewfile
 echo "📦 Installing Homebrew packages..."
 # Don't abort on one failed entry (e.g. an app already installed outside Homebrew)

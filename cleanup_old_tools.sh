@@ -208,5 +208,28 @@ for dir in fish tmux mc kitty helix; do
 done
 rm -f "$HOME/.local/bin/split-kitten"
 
+# ── OpenCode v1 (replaced by OpenCode v2) ───────────────────────────
+# v1 prints "1.x.y", v2 prints "opencode v2.x.y"
+OPENCODE_CURL_BIN="$HOME/.opencode/bin/opencode"
+opencode_curl_version="$("$OPENCODE_CURL_BIN" --version 2>/dev/null | awk '{print $NF}')"
+opencode_curl_version="${opencode_curl_version#v}"
+if [[ "$opencode_curl_version" == 1.* ]] ||
+    { command -v brew &>/dev/null && brew list anomalyco/tap/opencode &>/dev/null; }; then
+    echo "🤖 Removing OpenCode v1..."
+
+    if command -v brew &>/dev/null && brew list anomalyco/tap/opencode &>/dev/null; then
+        echo "  ↳ Uninstalling OpenCode v1 via Homebrew..."
+        brew uninstall anomalyco/tap/opencode
+    fi
+    if [[ "$opencode_curl_version" == 1.* ]]; then
+        echo "  ↳ Removing $OPENCODE_CURL_BIN ($opencode_curl_version)..."
+        rm -f "$OPENCODE_CURL_BIN"
+    fi
+
+    echo "  ✅ OpenCode v1 removed (re-run the install script to get v2)"
+else
+    echo "✅ OpenCode v1 not installed, skipping"
+fi
+
 echo ""
 echo "✨ Cleanup complete! Restart your terminal for changes to take effect."

@@ -58,6 +58,13 @@ if command -v claude &> /dev/null; then
         done
 fi
 
+# OpenCode v2 (Linux: install-script binary; macOS gets it via brew upgrade above)
+if [[ "$OSTYPE" == linux* ]] && [ -x "$HOME/.opencode/bin/opencode" ]; then
+    echo ""
+    echo "🤖 Updating OpenCode..."
+    "$HOME/.opencode/bin/opencode" upgrade --method curl
+fi
+
 # Rust toolchain
 if command -v rustup &> /dev/null; then
     echo ""

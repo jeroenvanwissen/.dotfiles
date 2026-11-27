@@ -13,7 +13,8 @@ My personal dotfiles for macOS and Linux development environments.
 - **lazygit**: Terminal UI for git
 - **git-delta**: Syntax-highlighted, side-by-side diffs
 - **bat**: Syntax-highlighted `cat` (Catppuccin Mocha theme)
-- **OpenCode**: Open source AI coding agent (Catppuccin theme)
+- **OpenCode v2**: Open source AI coding agent (Catppuccin theme). macOS installs
+  the `anomalyco/tap/opencode-v2` formula, Linux uses the v2 install script
 - **Claude Code**: Settings, plugins and own skills (see below)
 
 Git uses VS Code (`code --wait`) as its editor.
@@ -83,8 +84,8 @@ python3 config/claude/scripts/validate_pack.py
 ## Cleaning Up Old Tools
 
 Machines set up from older versions of these dotfiles may still have Kitty,
-Helix, tmux, Fish, fnm or Midnight Commander installed. Remove them and their
-leftover configs with:
+Helix, tmux, Fish, fnm, Midnight Commander or OpenCode v1 installed. Remove them
+and their leftover configs with:
 
 ```bash
 ./cleanup_old_tools.sh
