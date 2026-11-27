@@ -26,5 +26,8 @@ shell-integration = zsh
 # Clipboard
 copy-on-select = clipboard
 
+# Keyboard (Option sends Alt, e.g. for Alt+arrow word jumps)
+macos-option-as-alt = true
+
 # Misc
 confirm-close-surface = false
