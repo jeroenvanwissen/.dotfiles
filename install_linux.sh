@@ -1,6 +1,12 @@
 #!/bin/bash
 set -e
 
+# Fedora has its own installer
+if [ -f /etc/fedora-release ]; then
+    echo "🎩 Fedora detected, running install_fedora.sh..."
+    exec "$(dirname "$0")/install_fedora.sh" "$@"
+fi
+
 echo "🚀 Starting Linux setup..."
 
 # Backup existing files before overwriting (skips symlinks for idempotent re-runs)
@@ -19,10 +25,6 @@ if command -v apt &>/dev/null; then
     PKG_MANAGER="apt"
     pkg_update()  { sudo apt update && sudo apt upgrade -y; }
     pkg_install() { sudo apt install -y "$@"; }
-elif command -v dnf &>/dev/null; then
-    PKG_MANAGER="dnf"
-    pkg_update()  { sudo dnf upgrade --refresh -y; }
-    pkg_install() { sudo dnf install -y "$@"; }
 elif command -v pacman &>/dev/null; then
     PKG_MANAGER="pacman"
     pkg_update()  { sudo pacman -Syu --noconfirm; }
@@ -56,12 +58,6 @@ case "$PKG_MANAGER" in
         # Symlink bat / fd if installed under alternate names
         [ ! -e ~/.local/bin/bat ] && [ -x /usr/bin/batcat ] && ln -sf /usr/bin/batcat ~/.local/bin/bat
         [ ! -e ~/.local/bin/fd ] && [ -x /usr/bin/fdfind ] && ln -sf /usr/bin/fdfind ~/.local/bin/fd
-        ;;
-    dnf)
-        pkg_install \
-            curl wget git gcc gcc-c++ make pkg-config \
-            python3 python3-pip pipx \
-            fzf bat fd-find ripgrep unzip jq
         ;;
     pacman)
         pkg_install \
@@ -154,11 +150,6 @@ if ! command -v gh &>/dev/null; then
                 | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
             sudo apt update && sudo apt install -y gh
             ;;
-        dnf)
-            sudo dnf install -y 'dnf-command(config-manager)'
-            sudo dnf config-manager --add-repo https://cli.github.com/packages/rpm/gh-cli.repo
-            sudo dnf install -y gh
-            ;;
         pacman)
             pkg_install github-cli
             ;;
@@ -213,9 +204,6 @@ if ! command -v eza &>/dev/null; then
             wget -qO- https://raw.githubusercontent.com/eza-community/eza/main/deb.asc | sudo gpg --dearmor -o /etc/apt/keyrings/gierens.gpg
             echo "deb [signed-by=/etc/apt/keyrings/gierens.gpg] http://deb.gierens.de stable main" | sudo tee /etc/apt/sources.list.d/gierens.list
             sudo apt update && sudo apt install -y eza
-            ;;
-        dnf)
-            sudo dnf install -y eza
             ;;
         pacman)
             pkg_install eza
@@ -308,7 +296,8 @@ fi
 
 # ── OpenCode ────────────────────────────────────────────────────────
 echo "📦 Installing OpenCode..."
-if ! command -v opencode &>/dev/null; then
+# (its installer puts it in ~/.opencode/bin, which is only on PATH through .zshrc)
+if ! command -v opencode &>/dev/null && [ ! -x "$HOME/.opencode/bin/opencode" ]; then
     echo "📥 Installing OpenCode..."
     # ~/.zshrc is a symlink into this repo; it already adds ~/.opencode/bin to PATH
     curl -fsSL https://opencode.ai/install | bash -s -- --no-modify-path
