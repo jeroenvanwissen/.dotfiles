@@ -41,6 +41,32 @@ ARCH=$(uname -m)
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
+# Whatever couldn't be installed, listed at the end so it isn't lost in the output
+FAILED=()
+
+# GitHub's release CDN sometimes answers with a transient error, so retry on any failure
+download() {
+    curl -fsSL --retry 3 --retry-all-errors -o "$2" "$1"
+}
+
+# Download a remote install script, then run it. With curl | bash, a failed download runs an empty
+# script and "succeeds"; and these optional tools are recorded in FAILED instead of stopping the setup
+run_installer() {
+    local name="$1" url="$2"
+    shift 2
+    if ! { download "$url" "$TMP_DIR/install-$name.sh" && bash "$TMP_DIR/install-$name.sh" "$@"; }; then
+        echo "⚠️  Could not install $name"
+        FAILED+=("$name")
+    fi
+}
+
+# Latest release tag, from the /releases/latest redirect (the API allows only 60 requests an hour per IP)
+latest_tag() {
+    local url
+    url=$(curl -fsSLI --retry 3 --retry-all-errors -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest") &&
+        [[ "$url" == */releases/tag/* ]] && echo "${url##*/}"
+}
+
 # Tools below install into ~/.local/bin, so the rest of this script needs it on PATH
 mkdir -p ~/.local/bin
 export PATH="$HOME/.local/bin:$PATH"
@@ -95,11 +121,9 @@ fi
 # One unavailable package (e.g. a COPR without a build for a new Fedora release) shouldn't stop the rest
 echo "📦 Installing packages..."
 sudo dnf install -y --skip-unavailable "${PACKAGES[@]}"
-MISSING=()
 for pkg in "${PACKAGES[@]}"; do
-    rpm -q --whatprovides "$pkg" &>/dev/null || MISSING+=("$pkg")
+    rpm -q --whatprovides "$pkg" &>/dev/null || FAILED+=("$pkg")
 done
-[ ${#MISSING[@]} -gt 0 ] && echo "⚠️  Not installed: ${MISSING[*]}"
 
 # Create necessary directories
 echo "📁 Creating config directories..."
@@ -147,8 +171,13 @@ ln -sf "$PWD/config/zsh/.zprofile" ~/
 echo "📦 Installing NVM..."
 if [ ! -d "$HOME/.nvm" ]; then
     echo "📥 Installing NVM (latest)..."
-    NVM_VERSION=$(curl -fsSL https://api.github.com/repos/nvm-sh/nvm/releases/latest | jq -r .tag_name)
-    curl -o- "https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_VERSION}/install.sh" | bash
+    # Node.js and pnpm need it, so stop here if it fails
+    if ! { NVM_VERSION=$(latest_tag nvm-sh/nvm) &&
+        download "https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_VERSION}/install.sh" "$TMP_DIR/nvm-install.sh" &&
+        bash "$TMP_DIR/nvm-install.sh"; }; then
+        echo "❌ Could not install NVM. Re-run ./install_fedora.sh to retry."
+        exit 1
+    fi
 else
     echo "✅ NVM already installed"
 fi
@@ -200,9 +229,13 @@ if [ "$DESKTOP" = 1 ]; then
     if ! fc-list | grep -qi "DepartureMono Nerd Font"; then
         echo "📥 Installing DepartureMono Nerd Font..."
         FONT_DIR="$HOME/.local/share/fonts/DepartureMonoNerdFont"
-        mkdir -p "$FONT_DIR"
-        curl -fsSL https://github.com/ryanoasis/nerd-fonts/releases/latest/download/DepartureMono.tar.xz | tar xJ -C "$FONT_DIR"
-        fc-cache -f "$FONT_DIR"
+        if download https://github.com/ryanoasis/nerd-fonts/releases/latest/download/DepartureMono.tar.xz "$TMP_DIR/font.tar.xz" &&
+            mkdir -p "$FONT_DIR" && tar xJf "$TMP_DIR/font.tar.xz" -C "$FONT_DIR"; then
+            fc-cache -f "$FONT_DIR"
+        else
+            echo "⚠️  Could not install DepartureMono Nerd Font"
+            FAILED+=("DepartureMono-Nerd-Font")
+        fi
     else
         echo "✅ DepartureMono Nerd Font already installed"
     fi
@@ -225,57 +258,54 @@ if command -v ya &>/dev/null; then
 fi
 
 # ── Tools from GitHub releases (not packaged for Fedora) ────────────
+# A failed download is listed at the end instead of stopping the setup. Each install_*
+# function chains its steps with &&, because set -e doesn't apply inside a function called with ||
+install_act() {
+    # act runs GitHub Actions locally (Fedora's "act" package is an unrelated Autodesk tool)
+    download "https://github.com/nektos/act/releases/latest/download/act_Linux_${ARCH/aarch64/arm64}.tar.gz" "$TMP_DIR/act.tar.gz" &&
+        tar xzf "$TMP_DIR/act.tar.gz" -C ~/.local/bin act
+}
+
+install_watchexec() {
+    local version dir
+    version=$(latest_tag watchexec/watchexec) &&
+        dir="watchexec-${version#v}-${ARCH}-unknown-linux-gnu" &&
+        download "https://github.com/watchexec/watchexec/releases/download/${version}/${dir}.tar.xz" "$TMP_DIR/watchexec.tar.xz" &&
+        tar xJf "$TMP_DIR/watchexec.tar.xz" -C "$TMP_DIR" &&
+        install -m 755 "$TMP_DIR/$dir/watchexec" ~/.local/bin/
+}
+
+install_websocat() {
+    download "https://github.com/vi/websocat/releases/latest/download/websocat.${ARCH}-unknown-linux-musl" "$TMP_DIR/websocat" &&
+        install -m 755 "$TMP_DIR/websocat" ~/.local/bin/
+}
+
+install_faas_cli() {
+    local asset=faas-cli
+    [ "$ARCH" = aarch64 ] && asset=faas-cli-arm64
+    download "https://github.com/openfaas/faas-cli/releases/latest/download/${asset}" "$TMP_DIR/faas-cli" &&
+        install -m 755 "$TMP_DIR/faas-cli" ~/.local/bin/
+}
+
+install_cargo_audit() {
+    # rustsec/rustsec releases several crates, so "latest" isn't necessarily cargo-audit
+    local tag
+    tag=$(curl -fsSL --retry 3 --retry-all-errors "https://api.github.com/repos/rustsec/rustsec/releases?per_page=50" |
+        jq -er '[.[].tag_name | select(startswith("cargo-audit/"))][0]') &&
+        download "https://github.com/rustsec/rustsec/releases/download/${tag}/cargo-audit-${ARCH}-unknown-linux-gnu-${tag#cargo-audit/}.tgz" "$TMP_DIR/cargo-audit.tgz" &&
+        tar xzf "$TMP_DIR/cargo-audit.tgz" -C "$TMP_DIR" &&
+        install -m 755 "$TMP_DIR"/cargo-audit-*/cargo-audit ~/.local/bin/
+}
+
 echo "📦 Installing tools from GitHub releases..."
-
-# act runs GitHub Actions locally (Fedora's "act" package is an unrelated Autodesk tool)
-if ! command -v act &>/dev/null; then
-    echo "📥 Installing act..."
-    curl -fsSL "https://github.com/nektos/act/releases/latest/download/act_Linux_${ARCH/aarch64/arm64}.tar.gz" |
-        tar xz -C ~/.local/bin act
-else
-    echo "✅ act already installed"
-fi
-
-if ! command -v watchexec &>/dev/null; then
-    echo "📥 Installing watchexec..."
-    WATCHEXEC_VERSION=$(curl -fsSL https://api.github.com/repos/watchexec/watchexec/releases/latest | jq -r .tag_name)
-    WATCHEXEC_DIR="watchexec-${WATCHEXEC_VERSION#v}-${ARCH}-unknown-linux-gnu"
-    curl -fsSL "https://github.com/watchexec/watchexec/releases/download/${WATCHEXEC_VERSION}/${WATCHEXEC_DIR}.tar.xz" |
-        tar xJ -C "$TMP_DIR"
-    install -m 755 "$TMP_DIR/$WATCHEXEC_DIR/watchexec" ~/.local/bin/
-else
-    echo "✅ watchexec already installed"
-fi
-
-if ! command -v websocat &>/dev/null; then
-    echo "📥 Installing websocat..."
-    curl -fsSLo "$TMP_DIR/websocat" "https://github.com/vi/websocat/releases/latest/download/websocat.${ARCH}-unknown-linux-musl"
-    install -m 755 "$TMP_DIR/websocat" ~/.local/bin/
-else
-    echo "✅ websocat already installed"
-fi
-
-if ! command -v faas-cli &>/dev/null; then
-    echo "📥 Installing faas-cli..."
-    FAAS_ASSET=faas-cli
-    [ "$ARCH" = aarch64 ] && FAAS_ASSET=faas-cli-arm64
-    curl -fsSLo "$TMP_DIR/faas-cli" "https://github.com/openfaas/faas-cli/releases/latest/download/${FAAS_ASSET}"
-    install -m 755 "$TMP_DIR/faas-cli" ~/.local/bin/
-else
-    echo "✅ faas-cli already installed"
-fi
-
-# rustsec/rustsec releases several crates, so "latest" isn't necessarily cargo-audit
-if ! command -v cargo-audit &>/dev/null; then
-    echo "📥 Installing cargo-audit..."
-    CARGO_AUDIT_TAG=$(curl -fsSL "https://api.github.com/repos/rustsec/rustsec/releases?per_page=50" |
-        jq -r '[.[].tag_name | select(startswith("cargo-audit/"))][0]')
-    curl -fsSL "https://github.com/rustsec/rustsec/releases/download/${CARGO_AUDIT_TAG}/cargo-audit-${ARCH}-unknown-linux-gnu-${CARGO_AUDIT_TAG#cargo-audit/}.tgz" |
-        tar xz -C "$TMP_DIR"
-    install -m 755 "$TMP_DIR"/cargo-audit-*/cargo-audit ~/.local/bin/
-else
-    echo "✅ cargo-audit already installed"
-fi
+for tool in act watchexec websocat faas-cli cargo-audit; do
+    if command -v "$tool" &>/dev/null; then
+        echo "✅ $tool already installed"
+    else
+        echo "📥 Installing $tool..."
+        "install_${tool//-/_}" || { echo "⚠️  Could not install $tool"; FAILED+=("$tool"); }
+    fi
+done
 
 # ── OpenCode ────────────────────────────────────────────────────────
 echo "📦 Installing OpenCode..."
@@ -283,7 +313,7 @@ echo "📦 Installing OpenCode..."
 if ! command -v opencode &>/dev/null && [ ! -x "$HOME/.opencode/bin/opencode" ]; then
     echo "📥 Installing OpenCode..."
     # ~/.zshrc is a symlink into this repo; it already adds ~/.opencode/bin to PATH
-    curl -fsSL https://opencode.ai/install | bash -s -- --no-modify-path
+    run_installer opencode https://opencode.ai/install --no-modify-path
 else
     echo "✅ OpenCode already installed"
 fi
@@ -301,7 +331,7 @@ ln -sf "$PWD/config/git/.gitignore_global" ~/
 echo "📦 Installing Claude Code..."
 if ! command -v claude &>/dev/null; then
     echo "📥 Installing Claude Code..."
-    curl -fsSL https://claude.ai/install.sh | bash
+    run_installer claude https://claude.ai/install.sh
 else
     echo "✅ Claude Code already installed"
 fi
@@ -336,4 +366,8 @@ jq -r '.enabledPlugins | to_entries[] | select(.value) | .key' "$PWD/config/clau
 echo "🔗 Creating script symlinks..."
 ln -sf "$PWD/bin/update-tools" ~/.local/bin/
 
+if [ ${#FAILED[@]} -gt 0 ]; then
+    echo "⚠️  Not installed: ${FAILED[*]}"
+    echo "   Re-run ./install_fedora.sh to retry; it skips everything that's already installed."
+fi
 echo "✨ Installation complete! Log out and back in so ZSH becomes your login shell."
