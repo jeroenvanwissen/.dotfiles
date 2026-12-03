@@ -1,6 +1,12 @@
 #!/bin/bash
 set -e
 
+# Fedora has its own installer
+if [ -f /etc/fedora-release ]; then
+    echo "🎩 Fedora detected, running install_fedora.sh..."
+    exec "$(dirname "$0")/install_fedora.sh" "$@"
+fi
+
 echo "🚀 Starting Linux setup..."
 
 # Backup existing files before overwriting (skips symlinks for idempotent re-runs)
@@ -19,10 +25,6 @@ if command -v apt &>/dev/null; then
     PKG_MANAGER="apt"
     pkg_update()  { sudo apt update && sudo apt upgrade -y; }
     pkg_install() { sudo apt install -y "$@"; }
-elif command -v dnf &>/dev/null; then
-    PKG_MANAGER="dnf"
-    pkg_update()  { sudo dnf upgrade --refresh -y; }
-    pkg_install() { sudo dnf install -y "$@"; }
 elif command -v pacman &>/dev/null; then
     PKG_MANAGER="pacman"
     pkg_update()  { sudo pacman -Syu --noconfirm; }
@@ -41,6 +43,40 @@ grep -qi microsoft /proc/version 2>/dev/null && IS_WSL=true
 mkdir -p ~/.local/bin
 export PATH="$HOME/.local/bin:$PATH"
 
+ARCH=$(uname -m)
+TMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+# Whatever couldn't be installed, listed at the end so it isn't lost in the output
+FAILED=()
+failed() {
+    echo "⚠️  Could not install $1"
+    FAILED+=("$1")
+}
+
+# GitHub's release CDN sometimes answers with a transient error, so retry on any failure
+download() {
+    curl -fsSL --retry 3 --retry-all-errors -o "$2" "$1"
+}
+
+# Latest release tag, from the /releases/latest redirect (the API allows only 60 requests an hour per IP)
+latest_tag() {
+    local url
+    url=$(curl -fsSLI --retry 3 --retry-all-errors -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest") &&
+        [[ "$url" == */releases/tag/* ]] && echo "${url##*/}"
+}
+
+# Download a remote install script, then run it with the given shell (starship's refuses bash).
+# With curl | sh, a failed download runs an empty script and "succeeds"; and these optional
+# tools are recorded in FAILED instead of stopping the setup
+run_installer() {
+    local name="$1" shell="$2" url="$3"
+    shift 3
+    if ! { download "$url" "$TMP_DIR/install-$name.sh" && "$shell" "$TMP_DIR/install-$name.sh" "$@"; }; then
+        failed "$name"
+    fi
+}
+
 # ── Update system packages ──────────────────────────────────────────
 echo "📦 Updating system packages..."
 pkg_update
@@ -56,12 +92,6 @@ case "$PKG_MANAGER" in
         # Symlink bat / fd if installed under alternate names
         [ ! -e ~/.local/bin/bat ] && [ -x /usr/bin/batcat ] && ln -sf /usr/bin/batcat ~/.local/bin/bat
         [ ! -e ~/.local/bin/fd ] && [ -x /usr/bin/fdfind ] && ln -sf /usr/bin/fdfind ~/.local/bin/fd
-        ;;
-    dnf)
-        pkg_install \
-            curl wget git gcc gcc-c++ make pkg-config \
-            python3 python3-pip pipx \
-            fzf bat fd-find ripgrep unzip jq
         ;;
     pacman)
         pkg_install \
@@ -122,8 +152,13 @@ ln -sf "$PWD/config/zsh/.zprofile" ~/
 echo "📦 Installing NVM..."
 if [ ! -d "$HOME/.nvm" ]; then
     echo "📥 Installing NVM (latest)..."
-    NVM_VERSION=$(curl -fsSL https://api.github.com/repos/nvm-sh/nvm/releases/latest | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
-    curl -o- "https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_VERSION}/install.sh" | bash
+    # Node.js needs it, so stop here if it fails
+    if ! { NVM_VERSION=$(latest_tag nvm-sh/nvm) &&
+        download "https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_VERSION}/install.sh" "$TMP_DIR/nvm-install.sh" &&
+        bash "$TMP_DIR/nvm-install.sh"; }; then
+        echo "❌ Could not install NVM. Re-run ./install_linux.sh to retry."
+        exit 1
+    fi
 else
     echo "✅ NVM already installed"
 fi
@@ -153,11 +188,6 @@ if ! command -v gh &>/dev/null; then
             echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
                 | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
             sudo apt update && sudo apt install -y gh
-            ;;
-        dnf)
-            sudo dnf install -y 'dnf-command(config-manager)'
-            sudo dnf config-manager --add-repo https://cli.github.com/packages/rpm/gh-cli.repo
-            sudo dnf install -y gh
             ;;
         pacman)
             pkg_install github-cli
@@ -194,7 +224,7 @@ fi
 echo "📦 Installing Starship..."
 if ! command -v starship &>/dev/null; then
     echo "📥 Installing Starship..."
-    curl -sS https://starship.rs/install.sh | sh -s -- -y
+    run_installer starship sh https://starship.rs/install.sh -y
 else
     echo "✅ Starship already installed"
 fi
@@ -214,9 +244,6 @@ if ! command -v eza &>/dev/null; then
             echo "deb [signed-by=/etc/apt/keyrings/gierens.gpg] http://deb.gierens.de stable main" | sudo tee /etc/apt/sources.list.d/gierens.list
             sudo apt update && sudo apt install -y eza
             ;;
-        dnf)
-            sudo dnf install -y eza
-            ;;
         pacman)
             pkg_install eza
             ;;
@@ -228,7 +255,7 @@ fi
 # zoxide
 if ! command -v zoxide &>/dev/null; then
     echo "📥 Installing zoxide..."
-    curl -sSfL https://raw.githubusercontent.com/ajeetdsouza/zoxide/main/install.sh | sh
+    run_installer zoxide sh https://raw.githubusercontent.com/ajeetdsouza/zoxide/main/install.sh
 else
     echo "✅ zoxide already installed"
 fi
@@ -242,11 +269,12 @@ if ! command -v yazi &>/dev/null; then
             pkg_install yazi
             ;;
         *)
-            YAZI_DIR="yazi-$(uname -m)-unknown-linux-gnu"
-            curl -fsSLo /tmp/yazi.zip "https://github.com/sxyazi/yazi/releases/latest/download/${YAZI_DIR}.zip"
-            unzip -qo /tmp/yazi.zip -d /tmp
-            install -m 755 "/tmp/${YAZI_DIR}/yazi" "/tmp/${YAZI_DIR}/ya" ~/.local/bin/
-            rm -rf /tmp/yazi.zip "/tmp/${YAZI_DIR}"
+            YAZI_DIR="yazi-${ARCH}-unknown-linux-gnu"
+            if ! { download "https://github.com/sxyazi/yazi/releases/latest/download/${YAZI_DIR}.zip" "$TMP_DIR/yazi.zip" &&
+                unzip -qo "$TMP_DIR/yazi.zip" -d "$TMP_DIR" &&
+                install -m 755 "$TMP_DIR/$YAZI_DIR/yazi" "$TMP_DIR/$YAZI_DIR/ya" ~/.local/bin/; }; then
+                failed yazi
+            fi
             ;;
     esac
 else
@@ -270,11 +298,13 @@ if ! command -v delta &>/dev/null; then
             pkg_install git-delta
             ;;
         *)
-            DELTA_VERSION=$(curl -fsSL https://api.github.com/repos/dandavison/delta/releases/latest | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
-            DELTA_DIR="delta-${DELTA_VERSION}-$(uname -m)-unknown-linux-gnu"
-            curl -fsSL "https://github.com/dandavison/delta/releases/download/${DELTA_VERSION}/${DELTA_DIR}.tar.gz" | tar xz -C /tmp
-            install -m 755 "/tmp/${DELTA_DIR}/delta" ~/.local/bin/
-            rm -rf "/tmp/${DELTA_DIR}"
+            if ! { DELTA_VERSION=$(latest_tag dandavison/delta) &&
+                DELTA_DIR="delta-${DELTA_VERSION}-${ARCH}-unknown-linux-gnu" &&
+                download "https://github.com/dandavison/delta/releases/download/${DELTA_VERSION}/${DELTA_DIR}.tar.gz" "$TMP_DIR/delta.tar.gz" &&
+                tar xzf "$TMP_DIR/delta.tar.gz" -C "$TMP_DIR" &&
+                install -m 755 "$TMP_DIR/$DELTA_DIR/delta" ~/.local/bin/; }; then
+                failed git-delta
+            fi
             ;;
     esac
 else
@@ -290,16 +320,11 @@ if ! command -v lazygit &>/dev/null; then
             pkg_install lazygit
             ;;
         *)
-            LAZYGIT_VERSION=$(curl -fsSL "https://api.github.com/repos/jesseduffield/lazygit/releases/latest" | grep -Po '"tag_name": "v\K[^"]*')
-            ARCH=$(uname -m)
-            case "$ARCH" in
-                x86_64)  LG_ARCH="x86_64" ;;
-                aarch64) LG_ARCH="arm64" ;;
-                *)       LG_ARCH="$ARCH" ;;
-            esac
-            curl -Lo /tmp/lazygit.tar.gz "https://github.com/jesseduffield/lazygit/releases/latest/download/lazygit_${LAZYGIT_VERSION}_Linux_${LG_ARCH}.tar.gz"
-            tar xf /tmp/lazygit.tar.gz -C ~/.local/bin lazygit
-            rm /tmp/lazygit.tar.gz
+            if ! { LAZYGIT_VERSION=$(latest_tag jesseduffield/lazygit) &&
+                download "https://github.com/jesseduffield/lazygit/releases/download/${LAZYGIT_VERSION}/lazygit_${LAZYGIT_VERSION#v}_linux_${ARCH/aarch64/arm64}.tar.gz" "$TMP_DIR/lazygit.tar.gz" &&
+                tar xzf "$TMP_DIR/lazygit.tar.gz" -C ~/.local/bin lazygit; }; then
+                failed lazygit
+            fi
             ;;
     esac
 else
@@ -308,6 +333,7 @@ fi
 
 # ── OpenCode v2 ─────────────────────────────────────────────────────
 echo "📦 Installing OpenCode v2..."
+# Its installer puts it in ~/.opencode/bin, which is only on PATH through .zshrc.
 # v1 prints "1.x.y", v2 prints "opencode v2.x.y"; a v1 install is replaced in place
 OPENCODE_BIN="$(command -v opencode || echo "$HOME/.opencode/bin/opencode")"
 opencode_version="$("$OPENCODE_BIN" --version 2>/dev/null | awk '{print $NF}')"
@@ -317,7 +343,7 @@ if [[ "$opencode_version" =~ ^([0-9]+)\. ]] && (( BASH_REMATCH[1] >= 2 )); then
 else
     echo "📥 Installing OpenCode v2${opencode_version:+ (replacing $opencode_version)}..."
     # ~/.zshrc is a symlink into this repo; it already adds ~/.opencode/bin to PATH
-    curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path
+    run_installer opencode bash https://opencode.ai/v2/install --no-modify-path
 fi
 echo "🔗 Creating OpenCode config symlinks..."
 mkdir -p ~/.config/opencode
@@ -334,7 +360,7 @@ ln -sf "$PWD/config/git/.gitignore_global" ~/
 echo "📦 Installing Claude Code..."
 if ! command -v claude &>/dev/null; then
     echo "📥 Installing Claude Code..."
-    curl -fsSL https://claude.ai/install.sh | bash
+    run_installer claude bash https://claude.ai/install.sh
 else
     echo "✅ Claude Code already installed"
 fi
@@ -369,4 +395,8 @@ jq -r '.enabledPlugins | to_entries[] | select(.value) | .key' "$PWD/config/clau
 echo "🔗 Creating script symlinks..."
 ln -sf "$PWD/bin/update-tools" ~/.local/bin/
 
+if [ ${#FAILED[@]} -gt 0 ]; then
+    echo "⚠️  Not installed: ${FAILED[*]}"
+    echo "   Re-run ./install_linux.sh to retry; it skips everything that's already installed."
+fi
 echo "✨ Installation complete! Please restart your terminal."

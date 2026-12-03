@@ -102,10 +102,13 @@ if [[ "$OSTYPE" == darwin* ]]; then
   # Homebrew Ruby, LLVM / lld and GNU make
   export PATH="/opt/homebrew/opt/ruby/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:/opt/homebrew/opt/make/libexec/gnubin:$PATH"
 
-  # OpenTofu state passphrase for infrastructure-prod/-local, from the macOS Keychain
+  # OpenTofu state passphrase for infrastructure-prod/-prod-2/-local, from the macOS Keychain
   tofu() {
     local item=opentofu-state-infrastructure-prod
-    case "$PWD" in */Infrastructure/local*) item=opentofu-state-infrastructure-local ;; esac
+    case "$PWD" in
+      */Infrastructure/local*) item=opentofu-state-infrastructure-local ;;
+      */Infrastructure/prod-2*) item=opentofu-state-infrastructure-prod-2 ;;
+    esac
     TF_VAR_state_passphrase="$(security find-generic-password -a "$USER" -s "$item" -w)" command tofu "$@"
   }
 fi

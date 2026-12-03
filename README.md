@@ -49,9 +49,19 @@ cd .dotfiles
 # macOS
 ./install_macos.sh
 
-# Linux (Debian/Ubuntu, Fedora, Arch)
+# Fedora Workstation / Server (dnf; not Atomic editions)
+./install_fedora.sh
+
+# Linux (Debian/Ubuntu, Arch; hands off to install_fedora.sh on Fedora)
 ./install_linux.sh
 ```
+
+The Fedora installer mirrors the Brewfile with native packages, adding COPR
+repos for starship, yazi, lazydocker and Ghostty and taking act, watchexec,
+websocat, faas-cli and cargo-audit from GitHub releases. Podman with
+`podman-docker` stands in for OrbStack. Ghostty, VS Code and the
+DepartureMono Nerd Font are installed only on a graphical system; force this
+with `DESKTOP=1 ./install_fedora.sh` or skip it with `DESKTOP=0`.
 
 ## Updating
 

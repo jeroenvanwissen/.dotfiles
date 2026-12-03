@@ -10,7 +10,7 @@ if command -v fish &>/dev/null; then
     # Reset default shell to zsh if fish is current default
     if [[ "$SHELL" == *"fish"* ]]; then
         echo "  ↳ Resetting default shell to zsh..."
-        chsh -s "$(which zsh)"
+        chsh -s "$(command -v zsh)"
     fi
 
     # Remove Fisher and fish plugins
