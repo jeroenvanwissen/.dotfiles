@@ -307,15 +307,19 @@ for tool in act watchexec websocat faas-cli cargo-audit; do
     fi
 done
 
-# ── OpenCode ────────────────────────────────────────────────────────
-echo "📦 Installing OpenCode..."
-# (its installer puts it in ~/.opencode/bin, which is only on PATH through .zshrc)
-if ! command -v opencode &>/dev/null && [ ! -x "$HOME/.opencode/bin/opencode" ]; then
-    echo "📥 Installing OpenCode..."
-    # ~/.zshrc is a symlink into this repo; it already adds ~/.opencode/bin to PATH
-    run_installer opencode https://opencode.ai/install --no-modify-path
+# ── OpenCode v2 ─────────────────────────────────────────────────────
+echo "📦 Installing OpenCode v2..."
+# Its installer puts it in ~/.opencode/bin, which is only on PATH through .zshrc.
+# v1 prints "1.x.y", v2 prints "opencode v2.x.y"; a v1 install is replaced in place
+OPENCODE_BIN="$(command -v opencode || echo "$HOME/.opencode/bin/opencode")"
+opencode_version="$("$OPENCODE_BIN" --version 2>/dev/null | awk '{print $NF}')"
+opencode_version="${opencode_version#v}"
+if [[ "$opencode_version" =~ ^([0-9]+)\. ]] && (( BASH_REMATCH[1] >= 2 )); then
+    echo "✅ OpenCode $opencode_version already installed"
 else
-    echo "✅ OpenCode already installed"
+    echo "📥 Installing OpenCode v2${opencode_version:+ (replacing $opencode_version)}..."
+    # ~/.zshrc is a symlink into this repo; it already adds ~/.opencode/bin to PATH
+    run_installer opencode https://opencode.ai/v2/install --no-modify-path
 fi
 echo "🔗 Creating OpenCode config symlinks..."
 ln -sf "$PWD/config/opencode/opencode.json" ~/.config/opencode/
